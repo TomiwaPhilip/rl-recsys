@@ -150,13 +150,17 @@ def main() -> None:
     # copying the Popularity logger's traps while staying pessimistic about truly unseen items.
     print("\n=== Step 3: Training Debiased Offline CQL Strictly From Messy SQLite DB ===")
     cql_naive = CQLOfflineRecPolicy(
-        env.pair_feature_dim, env.n_items, cfg=CQLConfig(epochs=args.epochs, cql_alpha=0.03, seed=42)
+        env.pair_feature_dim,
+        env.n_items,
+        cfg=CQLConfig(epochs=args.epochs, gamma=0.65, cql_alpha=0.03, seed=42),
     )
     cql_naive.name = "cql_naive_clicks"
     cql_naive.train_offline(naive_logs, verbose=False, use_ipw=True)
 
     cql_biz = CQLOfflineRecPolicy(
-        env.pair_feature_dim, env.n_items, cfg=CQLConfig(epochs=args.epochs, cql_alpha=0.03, seed=42)
+        env.pair_feature_dim,
+        env.n_items,
+        cfg=CQLConfig(epochs=args.epochs, gamma=0.65, cql_alpha=0.03, seed=42),
     )
     cql_biz.name = "cql_business"
     cql_biz.train_offline(biz_logs, verbose=True, use_ipw=True)

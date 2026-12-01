@@ -148,4 +148,11 @@ uv run python scripts/04_offline_rl_and_ope.py
 ```bash
 uv run python scripts/07_messy_db_to_rl.py
 ```
-Outputs `runs/data/messy_prod.db` (inspectable SQLite DB) and `runs/charts/messy_db_pipeline.png`!
+Outputs `runs/data/messy_prod.db` (inspectable SQLite DB) and `runs/charts/messy_db_pipeline.png`:
+
+| Policy | Trained On | Live Profit | Session Len | Trap % | DR OPE *(recovered $\hat{\pi}_0$)* | True Step Profit |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `random` | — | `$6.34` | 11.1 | 20.4% | `0.312` | `0.578` |
+| `popularity` | Legacy online | `$8.83` | 14.5 | 22.3% | `0.287` | `0.613` |
+| `cql_naive_clicks` | Messy DB *(clicks only)* | `$7.49` | 13.0 | 29.3% | `0.392` | `0.571` |
+| **`cql_business`** | **Messy DB *(delayed orders − returns)*** | **`$12.14`** | **16.4** | **3.9%** | **`0.632`** | **`0.744`** |
