@@ -1,0 +1,37 @@
+[project]
+name = "rl-recsys"
+version = "0.1.0"
+description = "A top-to-bottom, teaching-first Reinforcement Learning engine for general-purpose Recommendation Systems (Content Feeds & E-commerce Marketplaces)."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    # PyTorch 2.2.2 is the last official release with macOS x86_64 wheels.
+    "torch==2.2.2",
+    # PyTorch 2.2.2 expects NumPy 1.x ABI.
+    "numpy>=1.26,<2.0",
+    "fastapi>=0.115,<1.0",
+    "pydantic>=2.9,<3.0",
+    "uvicorn>=0.32,<1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rl_recsys"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
