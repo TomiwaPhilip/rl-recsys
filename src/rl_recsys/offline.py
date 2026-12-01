@@ -297,9 +297,9 @@ class _QNetwork(nn.Module):
 
 @dataclass
 class CQLConfig:
-    """Hyperparameters for Offline Conservative Q-Learning (CQL)."""
+    """Hyperparameters for Offline Conservative Q-Learning (Twin-Q CQL)."""
 
-    gamma: float = 0.90
+    gamma: float = 0.80
     cql_alpha: float = 0.25
     lr: float = 2e-3
     batch_size: int = 64
@@ -314,16 +314,20 @@ def cql_conservative_penalty(
     q_all: torch.Tensor,
     actions: torch.Tensor,
     available_mask: torch.Tensor,
+    weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Compute `mean( logsumexp_{a' in avail} Q(s, a') - Q(s, a_logged) )`."""
+    """Compute `mean( w * (logsumexp_{a' in avail} Q(s, a') - Q(s, a_logged)) )`."""
     masked_q = q_all.masked_fill(~available_mask, -1e9)
     lse = torch.logsumexp(masked_q, dim=-1)
     q_logged = q_all.gather(dim=-1, index=actions.unsqueeze(-1)).squeeze(-1)
-    return (lse - q_logged).mean()
+    per_row = lse - q_logged
+    if weights is not None:
+        return (weights * per_row).mean()
+    return per_row.mean()
 
 
 class CQLOfflineRecPolicy(BasePolicy):
-    """Offline RL Recommender trained purely from static historical logs via CQL."""
+    """Offline RL Recommender trained purely from static historical logs via Twin-Q CQL."""
 
     name = "offline_cql"
 
@@ -335,15 +339,25 @@ class CQLOfflineRecPolicy(BasePolicy):
     ) -> None:
         self.cfg = cfg or CQLConfig()
         torch.manual_seed(self.cfg.seed)
+        # Twin Q-networks (clipped double-Q) prevent Bellman max-overestimation on noisy offline logs
         self.q_net = _QNetwork(pair_feature_dim, n_items, hidden_dim=self.cfg.hidden_dim)
+        self.q_net_2 = _QNetwork(pair_feature_dim, n_items, hidden_dim=self.cfg.hidden_dim)
         self.target_net = deepcopy(self.q_net)
-        self.optimizer = torch.optim.Adam(self.q_net.parameters(), lr=self.cfg.lr, weight_decay=1e-4)
+        self.target_net_2 = deepcopy(self.q_net_2)
+        self.optimizer = torch.optim.Adam(
+            list(self.q_net.parameters()) + list(self.q_net_2.parameters()),
+            lr=self.cfg.lr,
+            weight_decay=1e-4,
+        )
 
     @torch.no_grad()
     def predict_q(self, obs: RecObs, env: RecSysEnv) -> np.ndarray:
         self.q_net.eval()
+        self.q_net_2.eval()
         pf = torch.from_numpy(env.build_pair_features(obs)).unsqueeze(0)
-        return self.q_net.forward_all(pf)[0].numpy().astype(np.float64)
+        q1 = self.q_net.forward_all(pf)[0]
+        q2 = self.q_net_2.forward_all(pf)[0]
+        return torch.minimum(q1, q2).numpy().astype(np.float64)
 
     def select_action(self, obs: RecObs, env: RecSysEnv, greedy: bool = False) -> int:
         q = self.predict_q(obs, env)
@@ -363,8 +377,15 @@ class CQLOfflineRecPolicy(BasePolicy):
         self,
         dataset: list[LoggedTransition],
         verbose: bool = False,
+        use_ipw: bool = False,
+        ipw_clip: float = 4.0,
     ) -> list[dict[str, float]]:
-        """Train Q-network strictly on static logged dataset `D` with ZERO online interaction."""
+        """Train Q-network strictly on static logged dataset `D` with ZERO online interaction.
+
+        When `use_ipw=True` (recommended on heavily popularity-skewed production DBs),
+        each row's TD loss is weighted by clipped inverse logging propensity so the
+        over-represented popular items don't drown out quality long-tail items!
+        """
         PF = torch.from_numpy(np.stack([t.pair_feats for t in dataset]))
         MASK = torch.from_numpy(np.stack([t.available_mask for t in dataset]))
         ACT = torch.tensor([t.action for t in dataset], dtype=torch.long)
@@ -373,42 +394,73 @@ class CQLOfflineRecPolicy(BasePolicy):
         NEXT_MASK = torch.from_numpy(np.stack([t.next_available_mask for t in dataset]))
         DONE = torch.tensor([float(t.done) for t in dataset], dtype=torch.float32)
 
+        if use_ipw:
+            raw_w = np.array(
+                [1.0 / max(1e-4, t.logging_propensity * PF.shape[1]) for t in dataset],
+                dtype=np.float32,
+            )
+            raw_w = np.clip(raw_w, 0.25, ipw_clip)
+            raw_w = raw_w / max(1e-6, float(raw_w.mean()))
+            WEIGHTS = torch.from_numpy(raw_w)
+        else:
+            WEIGHTS = torch.ones(len(dataset), dtype=torch.float32)
+
         n = len(dataset)
         history: list[dict[str, float]] = []
 
         for epoch in range(1, self.cfg.epochs + 1):
             self.q_net.train()
+            self.q_net_2.train()
             perm = torch.randperm(n)
             td_losses: list[float] = []
             cql_losses: list[float] = []
 
             for start in range(0, n, self.cfg.batch_size):
                 idx = perm[start : start + self.cfg.batch_size]
-                q_all = self.q_net.forward_all(PF[idx])  # (B, N)
-                q_a = q_all.gather(dim=-1, index=ACT[idx].unsqueeze(-1)).squeeze(-1)
+                q1_all = self.q_net.forward_all(PF[idx])
+                q2_all = self.q_net_2.forward_all(PF[idx])
+                q1_a = q1_all.gather(dim=-1, index=ACT[idx].unsqueeze(-1)).squeeze(-1)
+                q2_a = q2_all.gather(dim=-1, index=ACT[idx].unsqueeze(-1)).squeeze(-1)
 
                 with torch.no_grad():
-                    next_q_all = self.target_net.forward_all(NEXT_PF[idx])
-                    next_q_masked = next_q_all.masked_fill(~NEXT_MASK[idx], -1e9)
-                    # Guard against terminal states where all items are exhausted
+                    # Clipped Twin-Q Bellman target: min(Q1_target, Q2_target) tames offline overestimation
+                    t1_next = self.target_net.forward_all(NEXT_PF[idx]).masked_fill(
+                        ~NEXT_MASK[idx], -1e9
+                    )
+                    t2_next = self.target_net_2.forward_all(NEXT_PF[idx]).masked_fill(
+                        ~NEXT_MASK[idx], -1e9
+                    )
+                    min_next_q = torch.minimum(t1_next, t2_next)
                     has_valid = NEXT_MASK[idx].any(dim=-1)
                     max_next_q = torch.where(
-                        has_valid, next_q_masked.max(dim=-1).values, torch.zeros_like(REW[idx])
+                        has_valid, min_next_q.max(dim=-1).values, torch.zeros_like(REW[idx])
                     )
                     target = REW[idx] + self.cfg.gamma * (1.0 - DONE[idx]) * max_next_q
 
-                td_loss = 0.5 * F.mse_loss(q_a, target)
-                cql_pen = cql_conservative_penalty(q_all, ACT[idx], MASK[idx])
+                td_loss = 0.5 * (
+                    (WEIGHTS[idx] * (q1_a - target).pow(2)).mean()
+                    + (WEIGHTS[idx] * (q2_a - target).pow(2)).mean()
+                )
+                cql_pen = 0.5 * (
+                    cql_conservative_penalty(q1_all, ACT[idx], MASK[idx])
+                    + cql_conservative_penalty(q2_all, ACT[idx], MASK[idx])
+                )
                 loss = td_loss + self.cfg.cql_alpha * cql_pen
 
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                nn.utils.clip_grad_norm_(self.q_net.parameters(), 1.0)
+                nn.utils.clip_grad_norm_(
+                    list(self.q_net.parameters()) + list(self.q_net_2.parameters()), 1.0
+                )
                 self.optimizer.step()
 
-                # Soft Polyak target network update: theta_target <- (1 - tau) * theta_target + tau * theta
+                # Soft Polyak target updates for both Q-networks
                 with torch.no_grad():
                     for p, tp in zip(self.q_net.parameters(), self.target_net.parameters(), strict=True):
+                        tp.data.mul_(1.0 - self.cfg.target_tau).add_(self.cfg.target_tau * p.data)
+                    for p, tp in zip(
+                        self.q_net_2.parameters(), self.target_net_2.parameters(), strict=True
+                    ):
                         tp.data.mul_(1.0 - self.cfg.target_tau).add_(self.cfg.target_tau * p.data)
 
                 td_losses.append(float(td_loss.item()))

@@ -132,3 +132,20 @@ uv run python scripts/04_offline_rl_and_ope.py
   uv run pytest -v
   uv run ruff check src scripts tests
   ```
+
+---
+
+### Stage 7 — From Messy Production SQLite Tables to Profitable Offline RL & OPE
+**Files:** [`src/rl_recsys/messy_etl.py`](src/rl_recsys/messy_etl.py), [`scripts/07_messy_db_to_rl.py`](scripts/07_messy_db_to_rl.py), [`tests/test_messy_etl.py`](tests/test_messy_etl.py)
+
+- **Why:** Real production databases don't store `reward`, `category_fatigue`, or `logging_propensity` — they store messy raw tables (`raw_impressions`, `raw_clicks`, `raw_orders`, `raw_returns`) logged by a biased legacy Popularity + Random system with duplicate retries, slot position bias, delayed orders, and delayed product returns.
+- **How our Stage 7 pipeline cleans and converts it:**
+  1. **Deduplicate & 30-min Sessionize:** Drops retry duplicates and cuts sessions on 30-minute inactivity gaps (`done = True`).
+  2. **Delayed Attribution & Position-Debiased Business Reward:** Joins clicks (`+120s`), delayed orders (`+24h`), and returns (`order_id`), applies normalized inverse slot-examination weights $\hat{w}_{\text{pos}} \propto \text{CTR}(0)/\text{CTR}(\text{pos})$, and penalizes bounces and returns.
+  3. **Strictly Causal Point-in-Time Fatigue:** Reconstructs $f_t[c] = \sum_{k < t, c_k = c} \Delta_f e^{-(t - t_k)/\tau}$ using ONLY events strictly prior to timestamp $t$.
+  4. **Propensity Recovery:** Trains a behavior-policy neural classifier $\hat{\pi}_0(a \mid s)$ to recover missing logging propensities for **Doubly Robust OPE** and **IPW-debiased Offline CQL**.
+
+```bash
+uv run python scripts/07_messy_db_to_rl.py
+```
+Outputs `runs/data/messy_prod.db` (inspectable SQLite DB) and `runs/charts/messy_db_pipeline.png`!
