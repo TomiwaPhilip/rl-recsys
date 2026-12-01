@@ -9,6 +9,7 @@ dependencies = [
     "torch==2.2.2",
     # PyTorch 2.2.2 expects NumPy 1.x ABI.
     "numpy>=1.26,<2.0",
+    "matplotlib>=3.8,<3.10",
     "fastapi>=0.115,<1.0",
     "pydantic>=2.9,<3.0",
     "uvicorn>=0.32,<1.0",

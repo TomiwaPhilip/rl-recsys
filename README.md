@@ -110,6 +110,15 @@ uv run python scripts/04_offline_rl_and_ope.py
 **Files:** [`src/rl_recsys/reranker.py`](src/rl_recsys/reranker.py), [`scripts/05_compare_all.py`](scripts/05_compare_all.py)
 
 - **Why:** Production catalogs have millions of items. Stage A uses fast vector similarity (`u · v_i` + reserved cold-start exploration slots) to narrow $N \to K$ candidates; Stage B runs any pluggable RL policy (`LinUCB`, `PPO`, `CQL`) on only those $K$ candidates in **~0.2–1.2 ms**!
+- **Train all models, save datasets/checkpoints/logs, and generate all 4 PNG charts (`runs/`):**
+  ```bash
+  uv run python scripts/06_train_and_plot.py
+  ```
+  Outputs saved under `runs/`:
+  - `runs/data/logged_sessions_{feed,ecommerce}.jsonl` — inspectable historical click/reward logs
+  - `runs/checkpoints/{feed,ecommerce}/` — trained `linucb.npz`, `neural_ts.pt`, `ppo_session.pt`, `offline_cql.pt`
+  - `runs/training_logs/` — per-episode, per-PPO-update, and per-CQL-epoch metrics
+  - `runs/charts/` — `feed_learning_curves.png`, `ecommerce_learning_curves.png`, `benchmark_comparison.png`, `ope_validation.png`
 - **Run the unified 7-algorithm benchmark:**
   ```bash
   uv run python scripts/05_compare_all.py
